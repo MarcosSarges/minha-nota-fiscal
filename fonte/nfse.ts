@@ -359,7 +359,7 @@ const mostrarErros = (erros: (ErroGoverno & { dica?: string })[]): string =>
 const gerarPdf = async (est: Estado): Promise<string | undefined> => {
   const arqXml = join(pastaNota(est.id), 'nfse.xml')
   if (!existsSync(arqXml)) return undefined
-  const pdf = await renderDanfse(readFileSync(arqXml, 'utf8'), { isCanceled: est.situacao === 'cancelada' })
+  const pdf = await renderDanfse(readFileSync(arqXml, 'utf8'), { isCanceled: est.situacao === 'cancelada', cityName: nomeMunicipio })
   const arq = join(pastaNota(est.id), 'nota.pdf')
   writeFileSync(arq, pdf)
   return arq

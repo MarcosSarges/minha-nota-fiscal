@@ -40679,6 +40679,9 @@ var montarDps = (d) => {
       ])
     ]),
     d.tomador ? tomadorXml(d.tomador) : "",
+    // Produção restrita (esquemas de 24/11/2026): indDest saiu do grupo IBSCBS e virou obrigatório aqui.
+    // 0 = o destinatário é o próprio tomador.
+    d.ambiente === "testes" ? el("indDest", "0") : "",
     el("serv", [
       el("locPrest", [el("cLocPrestacao", d.municipioPrestacao ?? emitente.municipio)]),
       // Produção (1.01) tem cNBS depois da descrição; a produção restrita (NT 009) passou para antes.
@@ -40717,158 +40720,358 @@ var montarCancelamento = (d) => {
 var valorXml = (xml, tag) => xml.match(new RegExp(`<${tag}>([^<]*)</${tag}>`))?.[1];
 
 // fonte/danfse.ts
-var publicLookupUrl = (accessKey) => `https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${accessKey}`;
-var PAGE = { width: 595.28, height: 841.89, margin: 40 };
-var GRAY = (0, import_pdf_lib.rgb)(0.4, 0.4, 0.4);
-var LINE = (0, import_pdf_lib.rgb)(0.8, 0.8, 0.8);
-var BLACK = (0, import_pdf_lib.rgb)(0.07, 0.07, 0.07);
-var OP_SIMPLES = {
-  "1": "N\xE3o optante",
-  "2": "Optante \u2013 Microempreendedor Individual (MEI)",
-  "3": "Optante \u2013 Microempresa ou Empresa de Pequeno Porte (ME/EPP)"
-};
-var TRIB_ISSQN = { "1": "Opera\xE7\xE3o tribut\xE1vel", "2": "Imunidade", "3": "Exporta\xE7\xE3o de servi\xE7o", "4": "N\xE3o incid\xEAncia" };
-var RET_ISSQN = { "1": "N\xE3o retido", "2": "Retido pelo tomador", "3": "Retido pelo intermedi\xE1rio" };
-var section = (xml, tag) => xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))?.[1] ?? "";
-var unescapeXml = (text) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-var field = (xml, tag) => unescapeXml(valorXml(xml, tag) ?? "");
-var formatCnpj = (value) => value.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
-var formatCpf = (value) => value.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
-var formatTaxId = (xml) => {
-  const cnpj = field(xml, "CNPJ");
-  if (cnpj) return `CNPJ ${formatCnpj(cnpj)}`;
-  const cpf = field(xml, "CPF");
-  return cpf ? `CPF ${formatCpf(cpf)}` : "N\xE3o identificado";
-};
-var formatMoney = (value) => value ? `R$ ${Number(value).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "\u2014";
-var formatDate = (value) => value ? value.slice(0, 10).split("-").reverse().join("/") : "\u2014";
-var formatDateTime = (value) => value ? `${formatDate(value)} ${value.slice(11, 19)}` : "\u2014";
-var formatServiceCode = (value) => value.replace(/^(\d{2})(\d{2})(\d{2})$/, "$1.$2.$3");
-var formatAccessKey = (value) => value.replace(/(\d{5})(?=\d)/g, "$1 ");
-var wrap = (text, font, size, width) => text.split(/\s+/).reduce((lines, word) => {
-  const last = lines.at(-1);
-  const candidate = last ? `${last} ${word}` : word;
-  if (last !== void 0 && font.widthOfTextAtSize(candidate, size) > width) return [...lines, word];
-  return [...lines.slice(0, -1), candidate];
-}, []);
-var heading = (pen, title) => {
-  pen.y -= 18;
-  pen.page.drawText(title.toUpperCase(), { x: PAGE.margin, y: pen.y, size: 8, font: pen.bold, color: GRAY });
-  pen.y -= 5;
-  pen.page.drawLine({ start: { x: PAGE.margin, y: pen.y }, end: { x: PAGE.width - PAGE.margin, y: pen.y }, thickness: 0.6, color: LINE });
-  pen.y -= 13;
-};
-var grid = (pen, pairs) => {
-  const column = (PAGE.width - 2 * PAGE.margin) / 2;
-  for (let index = 0; index < pairs.length; index += 2) {
-    const row = pairs.slice(index, index + 2);
-    const heights = row.map(([label, value], offset) => {
-      const x = PAGE.margin + offset * column;
-      pen.page.drawText(label, { x, y: pen.y, size: 7, font: pen.regular, color: GRAY });
-      const lines = wrap(value || "\u2014", pen.regular, 9, column - 12);
-      lines.forEach((line, lineIndex) => pen.page.drawText(line, { x, y: pen.y - 11 - lineIndex * 11, size: 9, font: pen.regular, color: BLACK }));
-      return 11 + lines.length * 11;
-    });
-    pen.y -= Math.max(...heights) + 6;
+/**
+ * Our own rendering of the NFS-e (DANFSe) from the authorized XML, since the government's DANFSe API was
+ * switched off. The blocks follow the order and the labels of the official DANFSe, so the document reads the
+ * same way. The XML is the legal document; this PDF only presents it, with a QR code to the government's
+ * public lookup, where anyone can check it. Every value comes from the XML: what is not there prints as "-".
+ */
+
+var publicLookupUrl = (accessKey        )         => `https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${accessKey}`
+
+const PAGE = { width: 595.28, height: 841.89, margin: 28 }
+const WIDTH = PAGE.width - 2 * PAGE.margin
+const COLUMN = WIDTH / 4
+const PAD = 3
+const BLACK = (0, import_pdf_lib.rgb)(0, 0, 0)
+const BAND = (0, import_pdf_lib.rgb)(0.93, 0.93, 0.93)
+const RED = (0, import_pdf_lib.rgb)(0.75, 0.1, 0.1)
+const LABEL_SIZE = 6
+const VALUE_SIZE = 7
+const LINE_HEIGHT = 8.2
+
+const OP_SIMPLES                         = {
+  '1': 'Não Optante',
+  '2': 'Optante - Microempreendedor Individual (MEI)',
+  '3': 'Optante - Microempresa ou Empresa de Pequeno Porte (ME/EPP)',
+}
+const REG_AP_SN                         = {
+  '1': 'Regime de apuração dos tributos federais e municipal pelo Simples Nacional',
+  '2': 'Regime de apuração dos tributos federais pelo Simples Nacional e ISSQN por fora do Simples Nacional',
+  '3': 'Regime de apuração dos tributos federais e municipal por fora do Simples Nacional',
+}
+const TRIB_ISSQN                         = { '1': 'Operação Tributável', '2': 'Imunidade', '3': 'Exportação de Serviço', '4': 'Não Incidência' }
+const RET_ISSQN                         = { '1': 'Não Retido', '2': 'Retido pelo Tomador', '3': 'Retido pelo Intermediário' }
+const EMITENTE                         = { '1': 'Prestador', '2': 'Tomador', '3': 'Intermediário' }
+
+/** The part of the XML between `<tag>` and `</tag>`, so fields of the provider and the taker do not mix. */
+const section = (xml        , tag        )         => xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))?.[1] ?? ''
+
+const unescapeXml = (text        )         =>
+  text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+
+const field = (xml        , tag        )         => unescapeXml(valorXml(xml, tag) ?? '')
+
+const formatCnpj = (value        )         => value.replace(/^(\w{2})(\w{3})(\w{3})(\w{4})(\d{2})$/, '$1.$2.$3/$4-$5')
+const formatCpf = (value        )         => value.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4')
+const formatTaxId = (xml        )         => {
+  const cnpj = field(xml, 'CNPJ')
+  if (cnpj) return formatCnpj(cnpj)
+  const cpf = field(xml, 'CPF')
+  return cpf ? formatCpf(cpf) : field(xml, 'NIF')
+}
+const formatMoney = (value        )         =>
+  value ? `R$ ${Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''
+const formatPercent = (value        )         => (value ? `${Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%` : '')
+const formatDate = (value        )         => (value ? value.slice(0, 10).split('-').reverse().join('/') : '')
+const formatDateTime = (value        )         => (value ? `${formatDate(value)} ${value.slice(11, 19)}` : '')
+const formatServiceCode = (value        )         => value.replace(/^(\d{2})(\d{2})(\d{2})$/, '$1.$2.$3')
+const formatCep = (value        )         => value.replace(/^(\d{5})(\d{3})$/, '$1-$2')
+const formatIbge = (value        )         => value.replace(/^(\d{2})(\d{5})$/, '$1.$2')
+const formatPhone = (value        )         =>
+  value.replace(/^(\d{2})(\d{4,5})(\d{4})$/, '($1) $2-$3')
+const joinParts = (parts          , separator        )         => parts.filter(Boolean).join(separator)
+
+/** Splits `text` into lines that fit `width` at `size`. */
+const wrap = (text        , font         , size        , width        )           =>
+  text.split(/\s+/).reduce          ((lines, word) => {
+    const last = lines.at(-1)
+    const candidate = last ? `${last} ${word}` : word
+    if (last !== undefined && font.widthOfTextAtSize(candidate, size) > width) return [...lines, word]
+    return [...lines.slice(0, -1), candidate]
+  }, [])
+
+               
+               
+                  
+               
+           
+ 
+
+/** One labelled value. `column` is 0 to 3; `span` is how many columns it takes. */
+                
+               
+               
+                
+               
+ 
+
+const rule = (pen     , thickness = 0.5)       => {
+  pen.page.drawLine({ start: { x: PAGE.margin, y: pen.y }, end: { x: PAGE.width - PAGE.margin, y: pen.y }, thickness, color: BLACK })
+}
+
+/** A row of labelled values on the four-column grid. Missing values print as "-", like the official document. */
+const row = (pen     , cells        )       => {
+  const top = pen.y
+  const heights = cells.map(({ label, value, column, span = 1 }) => {
+    const x = PAGE.margin + column * COLUMN + PAD
+    pen.page.drawText(label, { x, y: top - 7, size: LABEL_SIZE, font: pen.bold, color: BLACK })
+    const lines = wrap(value || '-', pen.regular, VALUE_SIZE, span * COLUMN - 2 * PAD)
+    lines.forEach((line, index) => pen.page.drawText(line, { x, y: top - 15 - index * LINE_HEIGHT, size: VALUE_SIZE, font: pen.regular, color: BLACK }))
+    return 10 + lines.length * LINE_HEIGHT
+  })
+  pen.y = top - Math.max(...heights)
+}
+
+/** Opens a block: a rule, the title on a gray band in the first column and the first cells beside it. */
+const block = (pen     , title        , cells         = [])       => {
+  rule(pen)
+  const top = pen.y
+  pen.page.drawRectangle({ x: PAGE.margin, y: top - 12.5, width: COLUMN, height: 12, color: BAND })
+  // Long titles shrink to stay inside the band.
+  const size = Math.min(7, (7 * (COLUMN - 2 * PAD)) / pen.bold.widthOfTextAtSize(title, 7))
+  pen.page.drawText(title, { x: PAGE.margin + PAD, y: top - 9.5, size, font: pen.bold, color: BLACK })
+  if (cells.length) row(pen, cells)
+  pen.y = Math.min(pen.y, top - 14)
+}
+
+/** Free text over the whole width. */
+const paragraph = (pen     , text        , size = VALUE_SIZE)       => {
+  for (const line of wrap(text, pen.regular, size, WIDTH - 2 * PAD)) {
+    pen.page.drawText(line, { x: PAGE.margin + PAD, y: pen.y - size, size, font: pen.regular, color: BLACK })
+    pen.y -= size + 1.5
   }
-};
-var paragraph = (pen, text, size = 9) => {
-  for (const line of wrap(text, pen.regular, size, PAGE.width - 2 * PAGE.margin)) {
-    pen.page.drawText(line, { x: PAGE.margin, y: pen.y, size, font: pen.regular, color: BLACK });
-    pen.y -= size + 3;
+  pen.y -= 3
+}
+
+const centered = (pen     , text        , y        , size        , font         , color = BLACK)       => {
+  pen.page.drawText(text, { x: (PAGE.width - font.widthOfTextAtSize(text, size)) / 2, y, size, font, color })
+}
+
+const drawQr = (page         , text        , x        , top        , size        )       => {
+  const { data } = encode(text, { ecc: 'M', border: 0 })
+  const cell = size / data.length
+  data.forEach((line, lineIndex) =>
+    line.forEach((isDark, columnIndex) => {
+      if (isDark) page.drawRectangle({ x: x + columnIndex * cell, y: top - (lineIndex + 1) * cell, width: cell, height: cell, color: BLACK })
+    }),
+  )
+}
+
+/** Name, city and address of the provider, the taker or the intermediary, in the official layout. */
+const person = (pen     , title        , xml        , city        , cityCode        , cep        , address        , extra         = [])       => {
+  block(pen, title, [
+    { label: 'CNPJ / CPF / NIF', value: formatTaxId(xml), column: 1 },
+    { label: 'Indicador Municipal (Inscrição)', value: field(xml, 'IM'), column: 2 },
+    { label: 'Telefone', value: formatPhone(field(xml, 'fone')), column: 3 },
+  ])
+  row(pen, [
+    { label: 'Nome / Nome Empresarial', value: field(xml, 'xNome'), column: 0, span: 2 },
+    { label: 'Município / Sigla UF', value: city, column: 2 },
+    { label: 'Código IBGE / CEP', value: joinParts([formatIbge(cityCode), formatCep(cep)], ' / '), column: 3 },
+  ])
+  row(pen, [
+    { label: 'Endereço', value: address, column: 0, span: 2 },
+    { label: 'E-mail', value: field(xml, 'email'), column: 2, span: 2 },
+  ])
+  if (extra.length) row(pen, extra)
+}
+
+                                
+                      
+                                                                                                            
+                                         
+ 
+
+var renderDanfse = async (nfseXml        , options                = {})                      => {
+  const pdf = await import_pdf_lib.PDFDocument.create()
+  pdf.setTitle('DANFSe - Documento Auxiliar da NFS-e')
+  const page = pdf.addPage([PAGE.width, PAGE.height])
+  const pen      = { page, regular: await pdf.embedFont(import_pdf_lib.StandardFonts.Helvetica), bold: await pdf.embedFont(import_pdf_lib.StandardFonts.HelveticaBold), y: PAGE.height - PAGE.margin }
+  const cityOf = (code        )         => (code ? (options.cityName?.(code) ?? code).replace('/', ' / ') : '')
+
+  const accessKey = nfseXml.match(/<infNFSe Id="NFS(\d{50})"/)?.[1] ?? ''
+  const dps = section(nfseXml, 'infDPS')
+  const emitter = section(nfseXml, 'emit')
+  const emitterAddress = section(emitter, 'enderNac')
+  const taker = section(dps, 'toma')
+  const takerAddress = section(taker, 'end')
+  const intermediary = section(dps, 'interm')
+  const service = section(dps, 'serv')
+  const values = section(dps, 'valores')
+  const regime = section(dps, 'regTrib')
+  const federal = section(values, 'tribFed')
+  const isTest = field(dps, 'tpAmb') === '2'
+  const emitterCity = joinParts([field(nfseXml, 'xLocEmi'), field(emitterAddress, 'UF')], ' / ')
+
+  // Header: document name in the middle, city and environment on the right.
+  const top = pen.y
+  page.drawText('NFS-e', { x: PAGE.margin + PAD, y: top - 20, size: 20, font: pen.bold, color: BLACK })
+  page.drawText('Nota Fiscal de Serviço eletrônica', { x: PAGE.margin + PAD, y: top - 30, size: 6.5, font: pen.regular, color: BLACK })
+  centered(pen, 'DANFSe', top - 14, 10, pen.bold)
+  centered(pen, 'Documento Auxiliar da NFS-e', top - 26, 10, pen.bold)
+  const right = PAGE.margin + 3 * COLUMN + PAD
+  page.drawText(`Município: ${emitterCity.replace(' / ', ' - ')}`, { x: right, y: top - 11, size: 8, font: pen.regular, color: BLACK })
+  page.drawText(`Ambiente Gerador: ${field(nfseXml, 'ambGer') || '-'}`, { x: right, y: top - 20, size: 6, font: pen.regular, color: BLACK })
+  page.drawText(`Tipo de Ambiente: ${field(dps, 'tpAmb') || '-'}`, { x: right, y: top - 28, size: 6, font: pen.regular, color: BLACK })
+  pen.y = top - 36
+
+  // Identification, with the QR code to the public lookup on the right.
+  rule(pen)
+  const idTop = pen.y
+  page.drawText('CHAVE DE ACESSO DA NFS-e', { x: PAGE.margin + PAD, y: idTop - 9, size: 7, font: pen.bold, color: BLACK })
+  page.drawText(accessKey, { x: PAGE.margin + PAD, y: idTop - 18, size: VALUE_SIZE, font: pen.regular, color: BLACK })
+  pen.y = idTop - 22
+  row(pen, [
+    { label: 'NÚMERO DA NFS-e', value: field(nfseXml, 'nNFSe'), column: 0 },
+    { label: 'COMPETÊNCIA DA NFS-e', value: formatDate(field(dps, 'dCompet')), column: 1 },
+    { label: 'DATA E HORA DA EMISSÃO DA NFS-e', value: formatDateTime(field(nfseXml, 'dhProc')), column: 2 },
+  ])
+  row(pen, [
+    { label: 'NÚMERO DA DPS', value: field(dps, 'nDPS'), column: 0 },
+    { label: 'SÉRIE DA DPS', value: field(dps, 'serie').replace(/^0+(?=\d)/, ''), column: 1 },
+    { label: 'DATA E HORA DA EMISSÃO DA DPS', value: formatDateTime(field(dps, 'dhEmi')), column: 2 },
+  ])
+  row(pen, [
+    { label: 'EMITENTE DA NFS-e', value: EMITENTE[field(dps, 'tpEmit')] ?? '', column: 0 },
+    { label: 'SITUAÇÃO DA NFS-e', value: options.isCanceled ? 'NFS-e Cancelada' : 'NFS-e Gerada', column: 1 },
+    { label: 'FINALIDADE', value: '', column: 2 },
+  ])
+  const qrSize = 46
+  const qrX = PAGE.width - PAGE.margin - PAD - qrSize - 28
+  drawQr(page, publicLookupUrl(accessKey), qrX, idTop - 5, qrSize)
+  wrap(
+    'A autenticidade desta NFS-e pode ser verificada pela leitura deste código QR ou pela consulta da chave de acesso no portal nacional da NFS-e',
+    pen.regular,
+    5.5,
+    COLUMN - 2 * PAD,
+  ).forEach((line, index) => page.drawText(line, { x: right, y: idTop - qrSize - 13 - index * 6.5, size: 5.5, font: pen.regular, color: BLACK }))
+  pen.y = Math.min(pen.y, idTop - qrSize - 13 - 3 * 6.5)
+
+  person(
+    pen,
+    'PRESTADOR / FORNECEDOR',
+    emitter,
+    emitterCity,
+    field(emitterAddress, 'cMun'),
+    field(emitterAddress, 'CEP'),
+    joinParts([field(emitterAddress, 'xLgr'), field(emitterAddress, 'nro'), field(emitterAddress, 'xCpl'), field(emitterAddress, 'xBairro')], ', '),
+    [
+      { label: 'Simples Nacional na Data de Competência', value: OP_SIMPLES[field(regime, 'opSimpNac')] ?? '', column: 0, span: 2 },
+      { label: 'Regime de Apuração Tributária pelo SN', value: REG_AP_SN[field(regime, 'regApTribSN')] ?? '', column: 2, span: 2 },
+    ],
+  )
+
+  if (taker) {
+    person(
+      pen,
+      'TOMADOR / ADQUIRENTE',
+      taker,
+      cityOf(field(takerAddress, 'cMun')),
+      field(takerAddress, 'cMun'),
+      field(takerAddress, 'CEP'),
+      joinParts([field(takerAddress, 'xLgr'), field(takerAddress, 'nro'), field(takerAddress, 'xCpl'), field(takerAddress, 'xBairro')], ', '),
+    )
+  } else {
+    rule(pen)
+    centered(pen, 'TOMADOR / ADQUIRENTE NÃO IDENTIFICADO NA NFS-e', pen.y - 8.5, 7, pen.regular)
+    pen.y -= 11
   }
-};
-var drawQr = (page, text, x, top, size) => {
-  const { data } = encode(text, { ecc: "M", border: 0 });
-  const cell = size / data.length;
-  data.forEach(
-    (row, rowIndex) => row.forEach((isDark, columnIndex) => {
-      if (isDark) page.drawRectangle({ x: x + columnIndex * cell, y: top - (rowIndex + 1) * cell, width: cell, height: cell, color: BLACK });
-    })
-  );
-};
-var renderDanfse = async (nfseXml, options = {}) => {
-  const pdf = await import_pdf_lib.PDFDocument.create();
-  pdf.setTitle("DANFSe \u2013 Documento Auxiliar da NFS-e");
-  const page = pdf.addPage([PAGE.width, PAGE.height]);
-  const pen = { page, regular: await pdf.embedFont(import_pdf_lib.StandardFonts.Helvetica), bold: await pdf.embedFont(import_pdf_lib.StandardFonts.HelveticaBold), y: PAGE.height - PAGE.margin };
-  const accessKey = nfseXml.match(/<infNFSe Id="NFS(\d{50})"/)?.[1] ?? "";
-  const dps = section(nfseXml, "infDPS");
-  const emitter = section(nfseXml, "emit");
-  const address = section(emitter, "enderNac");
-  const taker = section(dps, "toma");
-  const service = section(dps, "serv");
-  const values = section(dps, "valores");
-  const regime = section(dps, "regTrib");
-  const qrSize = 78;
-  drawQr(page, publicLookupUrl(accessKey), PAGE.width - PAGE.margin - qrSize, pen.y, qrSize);
-  page.drawText("DANFSe", { x: PAGE.margin, y: pen.y - 16, size: 18, font: pen.bold, color: BLACK });
-  page.drawText("Documento Auxiliar da Nota Fiscal de Servi\xE7o Eletr\xF4nica", { x: PAGE.margin, y: pen.y - 32, size: 9, font: pen.regular, color: GRAY });
-  page.drawText(`NFS-e n\xBA ${field(nfseXml, "nNFSe")}`, { x: PAGE.margin, y: pen.y - 54, size: 13, font: pen.bold, color: BLACK });
-  page.drawText(`Emitida em ${formatDateTime(field(nfseXml, "dhProc"))}  \xB7  Compet\xEAncia ${formatDate(field(dps, "dCompet"))}`, {
-    x: PAGE.margin,
-    y: pen.y - 70,
-    size: 9,
-    font: pen.regular,
-    color: BLACK
-  });
-  pen.y -= qrSize + 14;
-  page.drawText("Chave de acesso", { x: PAGE.margin, y: pen.y, size: 7, font: pen.regular, color: GRAY });
-  page.drawText(formatAccessKey(accessKey), { x: PAGE.margin, y: pen.y - 11, size: 9, font: pen.bold, color: BLACK });
-  page.drawText("Consulte em nfse.gov.br/ConsultaPublica", { x: PAGE.width - PAGE.margin - 160, y: pen.y - 11, size: 7, font: pen.regular, color: GRAY });
-  pen.y -= 18;
-  if (options.isCanceled) {
-    pen.y -= 6;
-    page.drawText("NFS-e CANCELADA", { x: PAGE.margin, y: pen.y, size: 14, font: pen.bold, color: (0, import_pdf_lib.rgb)(0.75, 0.1, 0.1) });
-    pen.y -= 6;
-  }
-  if (valorXml(nfseXml, "tpAmb") === "2") {
-    pen.y -= 6;
-    page.drawText("NFS-e SEM VALIDADE JUR\xCDDICA (ambiente de testes)", { x: PAGE.margin, y: pen.y, size: 12, font: pen.bold, color: (0, import_pdf_lib.rgb)(0.75, 0.1, 0.1) });
-    pen.y -= 6;
-  }
-  heading(pen, "Prestador do servi\xE7o");
-  grid(pen, [
-    ["Nome / raz\xE3o social", field(emitter, "xNome")],
-    ["CNPJ / CPF", formatTaxId(emitter)],
-    ["Endere\xE7o", [field(address, "xLgr"), field(address, "nro"), field(address, "xBairro")].filter(Boolean).join(", ")],
-    ["Munic\xEDpio", `${field(nfseXml, "xLocEmi")} \u2013 ${field(address, "UF")}${field(address, "CEP") ? `, CEP ${field(address, "CEP").replace(/^(\d{5})(\d{3})$/, "$1-$2")}` : ""}`],
-    ["Simples Nacional", OP_SIMPLES[field(regime, "opSimpNac")] ?? "\u2014"],
-    ["Inscri\xE7\xE3o municipal", field(emitter, "IM") || "\u2014"]
-  ]);
-  heading(pen, "Tomador do servi\xE7o");
-  grid(pen, [
-    ["Nome / raz\xE3o social", field(taker, "xNome") || "N\xE3o identificado"],
-    ["CNPJ / CPF", taker ? formatTaxId(taker) : "N\xE3o identificado"],
-    ["E-mail", field(taker, "email")]
-  ]);
-  heading(pen, "Servi\xE7o prestado");
-  grid(pen, [
-    ["C\xF3digo de tributa\xE7\xE3o nacional", `${formatServiceCode(field(service, "cTribNac"))} \u2013 ${field(nfseXml, "xTribNac")}`],
-    ["NBS", field(service, "cNBS") ? `${field(service, "cNBS")} \u2013 ${field(nfseXml, "xNBS")}` : "\u2014"],
-    ["Local da presta\xE7\xE3o", field(nfseXml, "xLocPrestacao")],
-    ["Munic\xEDpio de incid\xEAncia do ISSQN", field(nfseXml, "xLocIncid")]
-  ]);
-  page.drawText("Descri\xE7\xE3o", { x: PAGE.margin, y: pen.y, size: 7, font: pen.regular, color: GRAY });
-  pen.y -= 11;
-  paragraph(pen, field(service, "xDescServ"));
-  heading(pen, "Tributa\xE7\xE3o e valores");
-  const simplesRate = field(values, "pTotTribSN");
-  grid(pen, [
-    ["Valor do servi\xE7o", formatMoney(field(values, "vServ"))],
-    ["Valor l\xEDquido", formatMoney(field(nfseXml, "vLiq"))],
-    ["Tributa\xE7\xE3o do ISSQN", TRIB_ISSQN[field(values, "tribISSQN")] ?? "\u2014"],
-    ["Reten\xE7\xE3o do ISSQN", RET_ISSQN[field(values, "tpRetISSQN")] ?? "\u2014"],
-    ["Tributos aproximados (Lei 12.741/2012)", simplesRate ? `${simplesRate.replace(".", ",")}% do Simples Nacional` : "\u2014"]
-  ]);
-  pen.y = PAGE.margin + 24;
+  rule(pen)
+  centered(pen, 'DESTINATÁRIO DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e', pen.y - 8.5, 7, pen.regular)
+  pen.y -= 11
+  rule(pen)
+  centered(pen, intermediary ? `INTERMEDIÁRIO DA OPERAÇÃO: ${field(intermediary, 'xNome')} - ${formatTaxId(intermediary)}` : 'INTERMEDIÁRIO DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e', pen.y - 8.5, 7, pen.regular)
+  pen.y -= 11
+
+  block(pen, 'SERVIÇO PRESTADO', [
+    { label: 'Código de Tributação Nacional/Municipal', value: `${formatServiceCode(field(service, 'cTribNac'))} / ${field(service, 'cTribMun') || '-'}`, column: 1 },
+    { label: 'Código da NBS', value: field(service, 'cNBS'), column: 2 },
+    { label: 'Local da Prestação / Sigla UF / País', value: cityOf(field(service, 'cLocPrestacao')) || field(nfseXml, 'xLocPrestacao'), column: 3 },
+  ])
+  pen.y -= 2
+  paragraph(pen, field(nfseXml, 'xTribNac') || '-')
+  page.drawText('Descrição do Serviço', { x: PAGE.margin + PAD, y: pen.y - 6, size: LABEL_SIZE, font: pen.bold, color: BLACK })
+  pen.y -= 8
+  paragraph(pen, field(service, 'xDescServ') || '-')
+
+  block(pen, 'TRIBUTAÇÃO MUNICIPAL (ISSQN)', [
+    { label: 'Tipo de Tributação do ISSQN', value: TRIB_ISSQN[field(values, 'tribISSQN')] ?? '', column: 1 },
+    { label: 'Município / Sigla UF / País de Incidência do ISSQN', value: cityOf(field(nfseXml, 'cLocIncid')) || field(nfseXml, 'xLocIncid'), column: 2, span: 2 },
+  ])
+  row(pen, [
+    { label: 'BC ISSQN', value: formatMoney(field(nfseXml, 'vBC')), column: 0 },
+    { label: 'Alíquota Aplicada', value: formatPercent(field(nfseXml, 'pAliqAplic')), column: 1 },
+    { label: 'Retenção do ISSQN', value: RET_ISSQN[field(values, 'tpRetISSQN')] ?? '', column: 2 },
+    { label: 'ISSQN Apurado', value: formatMoney(field(nfseXml, 'vISSQN')), column: 3 },
+  ])
+
+  block(pen, 'TRIBUTAÇÃO FEDERAL (EXCETO CBS)', [
+    { label: 'IRRF', value: formatMoney(field(federal, 'vRetIRRF')), column: 1 },
+    { label: 'Contribuição Previdenciária - Retida', value: formatMoney(field(federal, 'vRetCP')), column: 2 },
+    { label: 'Contribuições Sociais - Retidas', value: formatMoney(field(federal, 'vRetCSLL')), column: 3 },
+  ])
+  row(pen, [
+    { label: 'PIS - Débito Apuração Própria', value: formatMoney(field(federal, 'vPis')), column: 0 },
+    { label: 'COFINS - Débito Apuração Própria', value: formatMoney(field(federal, 'vCofins')), column: 1 },
+  ])
+
+  block(pen, 'VALOR TOTAL DA NFS-e', [
+    { label: 'VALOR DA OPERAÇÃO / SERVIÇO', value: formatMoney(field(values, 'vServ')), column: 1 },
+    { label: 'Desconto Incondicionado', value: formatMoney(field(values, 'vDescIncond')), column: 2 },
+    { label: 'Desconto Condicionado', value: formatMoney(field(values, 'vDescCond')), column: 3 },
+  ])
+  row(pen, [
+    { label: 'Total das Retenções (ISSQN / Federais)', value: formatMoney(field(nfseXml, 'vTotalRet')), column: 0 },
+    { label: 'VALOR LÍQUIDO DA NFS-e', value: formatMoney(field(nfseXml, 'vLiq')), column: 1 },
+  ])
+
+  block(pen, 'INFORMAÇÕES COMPLEMENTARES')
+  pen.y -= 4
+  const simplesRate = field(values, 'pTotTribSN')
   paragraph(
     pen,
-    "Este documento \xE9 uma representa\xE7\xE3o da NFS-e. A nota fiscal v\xE1lida \xE9 o arquivo XML autorizado pelo Sistema Nacional NFS-e, que pode ser consultado pela chave de acesso ou pelo QR code acima.",
-    7
-  );
-  return pdf.save();
-};
+    simplesRate
+      ? `Totais aproximados dos Tributos cfe. Lei nº 12.741/2012: ${formatPercent(simplesRate)} do Simples Nacional.`
+      : 'Totais aproximados dos Tributos cfe. Lei nº 12.741/2012: Federais: -; Estaduais: -; Municipais: -;',
+  )
+  const info = field(dps, 'xInfComp')
+  if (info) paragraph(pen, info)
+  pen.y -= 4
+
+  if (options.isCanceled) {
+    centered(pen, 'NFS-e CANCELADA', pen.y - 22, 16, pen.bold, RED)
+    pen.y -= 30
+  }
+  if (isTest) {
+    centered(pen, 'NFS-e SEM VALIDADE JURÍDICA', pen.y - 22, 16, pen.bold, RED)
+    centered(pen, 'Emitida no ambiente de testes (produção restrita)', pen.y - 34, 8, pen.regular, RED)
+    pen.y -= 42
+  }
+
+  // Footer and frame.
+  const bottom = PAGE.margin
+  pen.y = bottom + 34
+  rule(pen)
+  row(pen, [
+    { label: 'DATA CIENTIFICAÇÃO:', value: ' ', column: 0 },
+    { label: 'IDENTIFICAÇÃO E ASSINATURA', value: ' ', column: 1 },
+    { label: 'Nº NFS-e / CHAVE NFS-e', value: `${field(nfseXml, 'nNFSe')} / ${accessKey}`, column: 2, span: 2 },
+  ])
+  page.drawLine({ start: { x: PAGE.margin + COLUMN, y: bottom + 34 }, end: { x: PAGE.margin + COLUMN, y: bottom + 10 }, thickness: 0.5, color: BLACK })
+  page.drawLine({ start: { x: PAGE.margin + 2 * COLUMN, y: bottom + 34 }, end: { x: PAGE.margin + 2 * COLUMN, y: bottom + 10 }, thickness: 0.5, color: BLACK })
+  pen.y = bottom + 10
+  rule(pen)
+  page.drawText('Representação da NFS-e gerada a partir do XML autorizado pelo Sistema Nacional NFS-e. O documento fiscal é o XML; confira pela chave de acesso ou pelo código QR.', {
+    x: PAGE.margin + PAD,
+    y: bottom + 3,
+    size: 5,
+    font: pen.regular,
+    color: BLACK,
+  })
+  page.drawRectangle({ x: PAGE.margin, y: bottom, width: WIDTH, height: PAGE.height - 2 * PAGE.margin, borderColor: BLACK, borderWidth: 0.8 })
+  return pdf.save()
+}
 
 // fonte/governo.ts
 import https from "node:https";
@@ -41183,7 +41386,7 @@ var mostrarErros = (erros) => erros.map((e) => `  - ${e.codigo}: ${e.mensagem}${
 var gerarPdf = async (est) => {
   const arqXml = join2(pastaNota(est.id), "nfse.xml");
   if (!existsSync2(arqXml)) return void 0;
-  const pdf = await renderDanfse(readFileSync2(arqXml, "utf8"), { isCanceled: est.situacao === "cancelada" });
+  const pdf = await renderDanfse(readFileSync2(arqXml, "utf8"), { isCanceled: est.situacao === "cancelada", cityName: nomeMunicipio });
   const arq = join2(pastaNota(est.id), "nota.pdf");
   writeFileSync2(arq, pdf);
   return arq;
